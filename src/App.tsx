@@ -30,7 +30,7 @@ export default function App() {
     if (!window.api) {
         return (
             <div style={styles.page}>
-                <h1 style={{ margin: "4px 0 14px" }}>Legenda (MVP)</h1>
+                <h1 style={{ margin: "4px 0 14px" }}>Legenda Desktop</h1>
                 <div style={styles.card}>
                     <h2 style={styles.h2}>Inicializando integração…</h2>
                     <p style={{ marginTop: 8, color: "#555", lineHeight: 1.4 }}>
@@ -49,6 +49,7 @@ export default function App() {
     const [language, setLanguage] = useState<LanguageCode>("pt");
     const [modelId, setModelId] = useState<ModelId>("small");
     const [format, setFormat] = useState<SubtitleFormat>("srt");
+    const [assKaraoke, setAssKaraoke] = useState(false);
 
     const [outputPath, setOutputPath] = useState<string>("");
     const [busy, setBusy] = useState(false);
@@ -56,11 +57,9 @@ export default function App() {
     const [step, setStep] = useState<StepKey>("IDLE");
     const [message, setMessage] = useState<string>("");
 
-    const [preview, setPreview] = useState<SegmentPreviewDTO[]>([]);
+    const [preview, setPreview] = useState<{ index: number; startMs: number; endMs: number; text: string }[]>([]);
     const [generated, setGenerated] = useState<GeneratedFileDTO[]>([]);
     const [selectedId, setSelectedId] = useState<string>("");
-
-    const [menuOpenForId, setMenuOpenForId] = useState<string>("");
 
     const [granularity, setGranularity] = useState<GranularityPreset>("MEDIUM");
 
@@ -122,14 +121,10 @@ export default function App() {
     } | null>(null);
 
     const [audioUrl, setAudioUrl] = useState<string>("");
-
-    useEffect(() => {
-        function onDocClick() {
-            if (menuOpenForId) setMenuOpenForId("");
-        }
-        window.addEventListener("click", onDocClick);
-        return () => window.removeEventListener("click", onDocClick);
-    }, [menuOpenForId]);
+    const [isMaximized, setIsMaximized] = useState(false);
+    const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
+    const [darkMode, setDarkMode] = useState(() => window.localStorage.getItem("legenda:dark") !== "0");
+    const [currentJobId, setCurrentJobId] = useState<string>("");
 
     // Busca na lista
     const [query, setQuery] = useState("");
@@ -147,6 +142,7 @@ export default function App() {
 
     const canChooseOutput = !!audio && !busy;
     const canGenerate = !!audio && !!outputPath && !busy;
+    const isCompactLayout = viewportWidth < 1100;
 
     const disabledReason = useMemo(() => {
         if (busy) return "Processando...";
@@ -175,14 +171,16 @@ export default function App() {
 
         const off2 = window.api.onJobDone((e) => {
             setBusy(false);
+            setCurrentJobId("");
             setStep("DONE");
             setMessage("Concluído.");
-            setPreview(e.preview);
+            setPreview(e.preview.map((p) => ({ index: p.index, startMs: p.startMs, endMs: p.endMs, text: p.text })));
             refreshGenerated(e.generated.id);
         });
 
         const off3 = window.api.onJobError((e) => {
             setBusy(false);
+            setCurrentJobId("");
             setStep("ERROR");
             setMessage(e.error.message || "Erro.");
         });
@@ -197,6 +195,16 @@ export default function App() {
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    useEffect(() => {
+        const onResize = () => setViewportWidth(window.innerWidth);
+        window.addEventListener("resize", onResize);
+        return () => window.removeEventListener("resize", onResize);
+    }, []);
+
+    useEffect(() => {
+        window.localStorage.setItem("legenda:dark", darkMode ? "1" : "0");
+    }, [darkMode]);
 
     useEffect(() => {
         if (!menu) return;
@@ -247,20 +255,24 @@ export default function App() {
     }
 
     async function chooseOutput() {
-        if (!audio) return;
+        if (!audio) return null;
         const suggestedBaseName = baseNameFromFile(audio.name);
         const res = await window.api.chooseOutputPath({ suggestedBaseName, format });
-        if (!res.ok) return;
+        if (!res.ok) return null;
         setOutputPath(res.path);
+        return res.path;
     }
 
     async function start() {
         if (!audio) return;
 
-        // UX: se o usuário clicar gerar sem outputPath, abre o dialog ao invés de só desabilitar
-        if (!outputPath) {
-            await chooseOutput();
-            return;
+        let finalOutputPath = outputPath;
+
+        // UX: ao clicar gerar sem outputPath, escolhe destino e já inicia automaticamente
+        if (!finalOutputPath) {
+            const chosen = await chooseOutput();
+            if (!chosen) return;
+            finalOutputPath = chosen;
         }
 
         setBusy(true);
@@ -268,14 +280,16 @@ export default function App() {
         setStep("PREPARING");
         setMessage("Iniciando...");
 
-        await window.api.startJob({
+        const started = await window.api.startJob({
             audioPath: audio.path,
-            outputPath,
+            outputPath: finalOutputPath,
             language,
             modelId,
             format,
-            granularity
+            granularity,
+            assKaraoke
         });
+        setCurrentJobId(started.jobId);
     }
 
     // Ações por item
@@ -361,92 +375,89 @@ export default function App() {
         return idx;
     }, [step]);
 
-    function formatMs(ms: number) {
-        const s = Math.floor(ms / 1000);
-        const m = Math.floor(s / 60);
-        const r = s % 60;
-        return `${m}:${String(r).padStart(2, "0")}`;
+    async function handleMinimizeWindow() {
+        await window.api.windowMinimize();
     }
 
-    const GRANULARITY_INFO: Record<GranularityPreset, { title: string; desc: string }> = {
-        LOW: { title: "Baixa (mais denso)", desc: "Menos quebras. Blocos maiores, leitura mais contínua." },
-        MEDIUM: { title: "Média (equilibrado)", desc: "Equilíbrio entre legibilidade e ritmo. Bom padrão geral." },
-        HIGH: { title: "Alta (mais fragmentado)", desc: "Mais quebras. Melhor para fala rápida e cortes." },
-        ULTRA: { title: "Altíssima (bem picado)", desc: "Muito fragmentado. Ideal para estilo Shorts/TikTok." },
-    };
-
-    function countWords(t: string) {
-        const s = t.trim();
-        if (!s) return 0;
-        return s.split(/\s+/).filter(Boolean).length;
+    async function handleToggleMaximizeWindow() {
+        const res = await window.api.windowMaximizeToggle();
+        if (res?.ok) setIsMaximized(res.maximized);
     }
 
-    const previewStats = useMemo(() => {
-        if (!preview.length) return null;
+    async function handleCloseWindow() {
+        await window.api.windowClose();
+    }
 
-        const maxEndMs = Math.max(...preview.map((c) => c.endMs));
-        const durationSec = Math.max(0.1, maxEndMs / 1000);
+    async function cancelCurrentJob() {
+        if (!currentJobId) return;
+        await window.api.cancelJob({ jobId: currentJobId });
+        setBusy(false);
+        setCurrentJobId("");
+        setStep("IDLE");
+        setMessage("Processamento cancelado pelo usuário.");
+    }
 
-        const charsPerCue = preview.map((c) => c.text.replace(/\s+/g, " ").trim().length);
-        const wordsPerCue = preview.map((c) => countWords(c.text));
+    function msToClock(ms: number) {
+        const total = Math.max(0, Math.floor(ms / 1000));
+        const h = Math.floor(total / 3600);
+        const m = Math.floor((total % 3600) / 60);
+        const s = total % 60;
+        return h > 0 ? `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}` : `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+    }
 
-        const totalChars = charsPerCue.reduce((a, b) => a + b, 0);
-        const totalWords = wordsPerCue.reduce((a, b) => a + b, 0);
+    async function copyPreviewLine(line: string) {
+        await navigator.clipboard.writeText(line);
+    }
 
-        const avgCharsPerCue = totalChars / preview.length;
-        const avgWordsPerCue = totalWords / preview.length;
+    async function copyPreviewAll() {
+        const lines = preview.map((p) => `[${msToClock(p.startMs)} - ${msToClock(p.endMs)}] ${p.text}`);
+        await navigator.clipboard.writeText(lines.join("\n"));
+    }
 
-        const maxCharsPerCue = Math.max(...charsPerCue);
-        const maxWordsPerCue = Math.max(...wordsPerCue);
-
-        const cps = totalChars / durationSec;
-
-        const veryShortCount = charsPerCue.filter((n) => n > 0 && n < 8).length;
-        const veryShortRate = veryShortCount / preview.length;
-
-        return {
-            cues: preview.length,
-            durationSec,
-            totalChars,
-            totalWords,
-            cps,
-            avgCharsPerCue,
-            avgWordsPerCue,
-            maxCharsPerCue,
-            maxWordsPerCue,
-            veryShortRate,
-        };
-    }, [preview]);
-
-    const densityAlerts = useMemo(() => {
-        if (!previewStats) return [];
-        const a: { level: "warn" | "danger"; text: string }[] = [];
-
-        if (previewStats.cps > 22) a.push({ level: "danger", text: `CPS muito alto (${previewStats.cps.toFixed(1)}). Legendas podem ficar rápidas demais.` });
-        else if (previewStats.cps > 18) a.push({ level: "warn", text: `CPS alto (${previewStats.cps.toFixed(1)}). Considere granularidade maior ou revisão manual.` });
-
-        if (previewStats.maxCharsPerCue > 100) a.push({ level: "warn", text: `Há blocos muito longos (máx. ${previewStats.maxCharsPerCue} chars).` });
-
-        if (previewStats.veryShortRate > 0.35) a.push({ level: "warn", text: `Muitos blocos muito curtos (${Math.round(previewStats.veryShortRate * 100)}%). Pode ficar “picado”.` });
-
-        return a;
-    }, [previewStats]);
-
-    const isPreviewStale = useMemo(() => {
-        if (!preview.length) return false;
-        if (!previewMeta) return false;
-        return previewMeta.granularity !== granularity;
-    }, [preview.length, previewMeta, granularity]);
+    const progressPercent = useMemo(() => {
+        if (step === "DONE") return 100;
+        if (step === "SAVING") return 95;
+        if (step === "CONVERTING") return 82;
+        if (step === "TRANSCRIBING") return 58;
+        if (step === "PREPARING") return 18;
+        return 0;
+    }, [step]);
 
     return (
-        <div style={styles.page}>
-            <h1 style={{ margin: "4px 0 14px" }}>Legenda (MVP)</h1>
+        <div style={styles.page} data-theme={darkMode ? "dark" : "light"}>
+            <header className="window-topbar">
+                <div className="window-brand">
+                    <span className="window-dot" />
+                    <strong>Legenda Desktop</strong>
+                    <span className="window-subtitle">Transcrição profissional</span>
+                </div>
 
-            <div style={styles.grid2}>
+                <div className="window-controls no-drag">
+                    <button className="theme-toggle-btn" onClick={() => setDarkMode((v) => !v)} title="Alternar tema" aria-label="Alternar tema">
+                        {darkMode ? "☀️" : "🌙"}
+                    </button>
+                    <button className="window-control-btn" onClick={handleMinimizeWindow} title="Minimizar" aria-label="Minimizar">
+                        —
+                    </button>
+                    <button className="window-control-btn" onClick={handleToggleMaximizeWindow} title="Maximizar" aria-label="Maximizar">
+                        {isMaximized ? "❐" : "□"}
+                    </button>
+                    <button className="window-control-btn close" onClick={handleCloseWindow} title="Fechar" aria-label="Fechar">
+                        ✕
+                    </button>
+                </div>
+            </header>
+
+            <main style={styles.contentWrap}>
+                <h1 style={styles.h1}>Legenda Desktop</h1>
+                <p style={styles.subheading}>Gere legendas com qualidade e fluxo otimizado em poucos cliques.</p>
+
+                <div style={styles.grid2}>
                 {/* Configuração */}
-                <div style={styles.card}>
+                <div style={styles.card} className="app-card">
                     <h2 style={styles.h2}>Configuração</h2>
 
+                    <fieldset style={styles.fieldset} disabled={busy}>
                     <section style={styles.section}>
                         <div style={styles.label}>Arquivo de áudio</div>
                         <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
@@ -499,6 +510,22 @@ export default function App() {
                                 </div>
                             </div>
 
+
+                            {format === "ass" && (
+                                <div>
+                                    <div style={styles.mini}>Estilo ASS</div>
+                                    <label style={{ display: "inline-flex", alignItems: "center", gap: 8, fontSize: 13, color: "#444" }}>
+                                        <input
+                                            type="checkbox"
+                                            checked={assKaraoke}
+                                            onChange={(e) => setAssKaraoke(e.target.checked)}
+                                            disabled={busy}
+                                        />
+                                        Aplicar estilo karaokê (realce progressivo por palavra)
+                                    </label>
+                                </div>
+                            )}
+
                             {audio && audioUrl && (
                                 <div>
                                     {/* <label className="text-sm opacity-80">Granularidade</label> */}
@@ -536,8 +563,10 @@ export default function App() {
                             </div>
                         </div>
                     </section>
+                    </fieldset>
 
                     <section style={styles.section}>
+                        <div style={{ display: "flex", gap: 8 }}>
                         <button
                             onClick={start}
                             disabled={!audio || busy} // UX: permite clique mesmo sem outputPath (abre dialog)
@@ -546,6 +575,10 @@ export default function App() {
                         >
                             {busy ? "Gerando..." : "Gerar legenda"}
                         </button>
+                        <button onClick={cancelCurrentJob} disabled={!busy || !currentJobId} style={styles.secondaryBtn}>
+                            Cancelar
+                        </button>
+                        </div>
 
                         {!canGenerate && (
                             <div style={{ marginTop: 8, fontSize: 12, color: "#777" }}>
@@ -556,7 +589,7 @@ export default function App() {
                 </div>
 
                 {/* Execução */}
-                <div style={styles.card}>
+                <div style={styles.card} className="app-card">
                     <h2 style={styles.h2}>Execução</h2>
 
                     <section style={styles.section}>
@@ -603,121 +636,40 @@ export default function App() {
                                                 : ""}
                             </div>
 
-                            {busy && (
-                                <div style={{ marginTop: 10, height: 8, background: "#f1f1f1", borderRadius: 999, overflow: "hidden" }}>
-                                    <div style={styles.indeterminateBar} />
-                                </div>
-                            )}
+                            <div style={{ marginTop: 10, height: 10, background: "#e8edf7", borderRadius: 999, overflow: "hidden" }}>
+                                <div style={{ ...styles.progressBar, width: `${progressPercent}%` }} />
+                            </div>
+                            <div style={{ marginTop: 6, fontSize: 12, color: "#64748b" }}>{progressPercent}%</div>
                         </div>
                     </section>
 
                     <section style={styles.section}>
-                        <div style={styles.label}>Prévia</div>
+                        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                            <div style={styles.label}>Prévia</div>
+                            <button onClick={copyPreviewAll} disabled={preview.length === 0}>Copiar transcrição completa</button>
+                        </div>
                         {preview.length === 0 ? (
                             <div style={{ color: "#777", fontSize: 13 }}>A prévia aparece ao concluir.</div>
                         ) : (
-                            <div style={styles.previewWrap}>
-                                {/* Copiar bloco (sempre visível) */}
-                                <button
-                                    type="button"
-                                    title="Copiar bloco"
-                                    style={styles.copyBlockBtn}
-                                    onClick={async () => {
-                                        const text = buildPreviewBlockText(preview);
-                                        const ok = await copyToClipboard(text);
-                                        if (!ok) alert("Não foi possível copiar para a área de transferência.");
-                                    }}
-                                >
-                                    <CopyIcon />
-                                </button>
-
-                                {previewStats && (
-                                    <div style={{ marginBottom: 10, fontSize: 12, color: "#555", lineHeight: 1.35 }}>
-                                        <div>
-                                            <b>Métricas:</b> {previewStats.cues} blocos • {Math.round(previewStats.durationSec)}s • CPS {previewStats.cps.toFixed(1)} •
-                                            Média {previewStats.avgCharsPerCue.toFixed(0)} chars/bloco
+                            <div style={{ marginTop: 8, maxHeight: 260, overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: 12 }}>
+                                {preview.map((p) => (
+                                    <div key={p.index} style={{ padding: 10, borderBottom: "1px solid #eef2f7", display: "grid", gridTemplateColumns: isCompactLayout ? "1fr" : "150px 1fr auto", gap: 8, alignItems: "start" }}>
+                                        <div style={{ fontSize: 12, color: "#64748b", whiteSpace: "nowrap" }}>
+                                            {msToClock(p.startMs)} → {msToClock(p.endMs)}
                                         </div>
-
-                                        {densityAlerts.length > 0 && (
-                                            <div style={{ marginTop: 6 }}>
-                                                {densityAlerts.map((x, i) => (
-                                                    <div key={i} style={{ color: x.level === "danger" ? "#8a1f1f" : "#7a5a00" }}>
-                                                        • {x.text}
-                                                    </div>
-                                                ))}
-                                            </div>
-                                        )}
+                                        <div style={{ fontSize: 13, lineHeight: 1.4 }}>{p.text}</div>
+                                        <button onClick={() => copyPreviewLine(p.text)} style={{ justifySelf: isCompactLayout ? "start" : "end" }}>Copiar trecho</button>
                                     </div>
-                                )}
-
-                                {/* Lista */}
-                                <div style={styles.previewList}>
-                                    {preview.map((p) => {
-                                        const hovered = hoveredCueIndex === p.index;
-
-                                        return (
-                                            <div
-                                                key={p.index}
-                                                style={styles.previewRow}
-                                                onMouseEnter={() => setHoveredCueIndex(p.index)}
-                                                onMouseLeave={() => setHoveredCueIndex(null)}
-                                            >
-                                                <div style={styles.previewRowHeader}>
-                                                    <span style={styles.previewTime}>
-                                                        {formatMs(p.startMs)} → {formatMs(p.endMs)}
-                                                    </span>
-
-                                                    {/* Copiar linha (só no hover) */}
-                                                    <button
-                                                        type="button"
-                                                        title="Copiar texto"
-                                                        onClick={async () => {
-                                                            const ok = await copyToClipboard(p.text);
-                                                            if (!ok) alert("Não foi possível copiar para a área de transferência.");
-                                                        }}
-                                                        style={{
-                                                            ...styles.copyLineBtn,
-                                                            opacity: hovered ? 1 : 0,
-                                                            pointerEvents: hovered ? "auto" : "none",
-                                                        }}
-                                                    >
-                                                        <CopyIcon size={15} />
-                                                    </button>
-                                                </div>
-
-                                                <div style={styles.previewText}>
-                                                    {/* preserva quebras */}
-                                                    {p.text.split("\n").map((line, i) => (
-                                                        <React.Fragment key={i}>
-                                                            {line}
-                                                            {i < p.text.split("\n").length - 1 ? <br /> : null}
-                                                        </React.Fragment>
-                                                    ))}
-                                                </div>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
+                                ))}
                             </div>
-
-                            // <div style={{ margin: "8px 0 0 18px", maxHeight: "250px", overflowY: "scroll" }}>
-                            //     {preview.map((p) => (
-                            //         <div key={p.index}>
-                            //             <span style={{ fontWeight: '600', fontStyle: 'italic', fontSize: 'small' }}>
-                            //                 {formatMs(p.startMs)} → {formatMs(p.endMs)}
-                            //             </span>
-                            //             <p style={{ marginTop: "0px" }}>{p.text}</p>
-                            //         </div>
-                            //     ))}
-                            // </div>
                         )}
                     </section>
                 </div>
             </div>
 
             {/* Arquivos gerados */}
-            <div style={{ ...styles.card, marginTop: 14 }}>
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center" }}>
+            <div style={{ ...styles.card, marginTop: 14 }} className="app-card">
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
                     <h2 style={styles.h2}>Arquivos gerados</h2>
 
                     <input
@@ -728,7 +680,7 @@ export default function App() {
                             padding: "8px 10px",
                             borderRadius: 10,
                             border: "1px solid #ddd",
-                            width: 280
+                            width: "min(320px, 100%)"
                         }}
                     />
                 </div>
@@ -742,9 +694,9 @@ export default function App() {
                         Nenhum resultado para “{query}”.
                     </div>
                 ) : (
-                    <div style={{ display: "grid", gridTemplateColumns: "420px 1fr", gap: 12, marginTop: 12 }}>
+                    <div style={{ display: "grid", gridTemplateColumns: isCompactLayout ? "1fr" : "minmax(280px, 420px) minmax(0, 1fr)", gap: 12, marginTop: 12 }}>
                         {/* Lista */}
-                        <div style={{ borderRight: "1px solid #eee", paddingRight: 12, maxHeight: 320, overflow: "auto" }}>
+                        <div style={{ borderRight: isCompactLayout ? "none" : "1px solid #eee", paddingRight: isCompactLayout ? 0 : 12, maxHeight: 320, overflow: "auto", minWidth: 0 }}>
                             {filtered.map((g) => (
                                 <div
                                     key={g.id}
@@ -789,38 +741,6 @@ export default function App() {
                                                 ⋯
                                             </button>
 
-                                            {menuOpenForId === g.id && (
-                                                <div style={styles.menu}>
-                                                    <button
-                                                        style={g.exists ? styles.menuItem : styles.menuItemDisabled}
-                                                        disabled={!g.exists}
-                                                        onClick={() => openFile(g.id)}
-                                                    >
-                                                        Abrir
-                                                    </button>
-
-                                                    <button style={styles.menuItem} onClick={() => showInFolder(g.id)}>
-                                                        Mostrar na pasta
-                                                    </button>
-
-                                                    <button
-                                                        style={g.exists ? styles.menuItem : styles.menuItemDisabled}
-                                                        disabled={!g.exists}
-                                                        onClick={() => openRenameModal(g.id)}
-                                                    >
-                                                        Renomear
-                                                    </button>
-
-                                                    <div style={styles.menuDivider} />
-
-                                                    <button
-                                                        style={styles.menuItem}
-                                                        onClick={() => (g.exists ? deleteItem(g.id) : removeFromHistoryOnly(g.id))}
-                                                    >
-                                                        {g.exists ? "Apagar do disco" : "Remover do histórico"}
-                                                    </button>
-                                                </div>
-                                            )}
                                         </div>
                                     </div>
                                 </div>
@@ -828,7 +748,7 @@ export default function App() {
                         </div>
 
                         {/* Detalhe */}
-                        <div>
+                        <div style={{ minWidth: 0 }}>
                             {!selected ? (
                                 <div style={{ color: "#777", fontSize: 13 }}>Selecione um item para ver detalhes.</div>
                             ) : (
@@ -945,9 +865,9 @@ export default function App() {
             )}
 
             {/* Modal Renomear */}
-            {renameOpen && selected && (
-                <div style={styles.modalBackdrop} onMouseDown={() => setRenameOpen(false)}>
-                    <div style={styles.modal} onMouseDown={(e) => e.stopPropagation()}>
+                {renameOpen && selected && (
+                    <div style={styles.modalBackdrop} onMouseDown={() => setRenameOpen(false)}>
+                        <div style={styles.modal} onMouseDown={(e) => e.stopPropagation()}>
                         <h3 style={{ margin: 0 }}>Renomear arquivo</h3>
                         <div style={{ marginTop: 10, color: "#555", fontSize: 13 }}>
                             Nome atual: <b>{selected.fileName}</b>
@@ -976,34 +896,51 @@ export default function App() {
                             </button>
                         </div>
                     </div>
-                </div>
-            )}
+                    </div>
+                )}
+            </main>
         </div>
     );
 }
 
 const styles: Record<string, React.CSSProperties> = {
     page: {
-        fontFamily: "system-ui, Arial",
-        padding: 18,
-        maxWidth: 1200,
-        margin: "0 auto"
+        fontFamily: "Inter, system-ui, Arial",
+        padding: 0,
+        width: "100%",
+        minHeight: "100vh",
+        overflow: "hidden"
     },
+    contentWrap: {
+        background: "#f8fafc",
+        borderRadius: "0 0 14px 14px",
+        border: "1px solid rgba(226,232,240,0.8)",
+        borderTop: "none",
+        padding: 18,
+        boxShadow: "0 20px 45px rgba(15, 23, 42, 0.26)",
+        minHeight: "calc(100vh - 48px)",
+        overflowY: "auto",
+        overflowX: "hidden"
+    },
+    h1: { margin: 0, fontSize: 26, letterSpacing: -0.3, color: "#0f172a" },
+    subheading: { margin: "8px 0 16px", fontSize: 13, color: "#475569" },
     grid2: {
         display: "grid",
-        gridTemplateColumns: "1fr 1fr",
-        gap: 14
+        gridTemplateColumns: "repeat(auto-fit, minmax(320px, 1fr))",
+        gap: 16,
+        alignItems: "start"
     },
     card: {
-        border: "1px solid #e6e6e6",
+        border: "1px solid #d9e2f2",
         borderRadius: 14,
-        padding: 14,
-        background: "#fff"
+        padding: 16,
+        background: "#fff",
+        boxShadow: "0 8px 24px rgba(15, 23, 42, 0.06)"
     },
-    h2: { margin: 0, fontSize: 16 },
+    h2: { margin: 0, fontSize: 16, color: "#0f172a" },
     section: { marginTop: 12 },
-    label: { fontWeight: 800, marginBottom: 6 },
-    mini: { fontSize: 12, color: "#666", marginBottom: 6 },
+    label: { fontWeight: 800, marginBottom: 6, color: "#1e293b" },
+    mini: { fontSize: 12, color: "#64748b", marginBottom: 6 },
     gridOptions: { display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 },
     pillOn: {
         padding: "7px 10px",
@@ -1021,22 +958,24 @@ const styles: Record<string, React.CSSProperties> = {
     },
     primaryBtn: {
         width: "100%",
-        padding: "10px 12px",
+        padding: "11px 12px",
         borderRadius: 10,
-        border: "1px solid #ddd",
+        border: "1px solid #0f3fb1",
+        background: "linear-gradient(90deg, #2563eb 0%, #1d4ed8 100%)",
+        color: "#fff",
+        fontWeight: 700,
         cursor: "pointer"
     },
-    indeterminateBar: {
-        width: "35%",
+    progressBar: {
         height: "100%",
-        background: "#d9d9d9",
+        background: "linear-gradient(90deg, #22c55e 0%, #16a34a 100%)",
         borderRadius: 999,
-        animation: "move 1.1s infinite ease-in-out"
+        transition: "width 220ms ease"
     },
     modalBackdrop: {
         position: "fixed",
         inset: 0,
-        background: "rgba(0,0,0,0.25)",
+        background: "rgba(2,6,23,0.5)",
         display: "flex",
         alignItems: "center",
         justifyContent: "center",
@@ -1111,7 +1050,7 @@ const styles: Record<string, React.CSSProperties> = {
     menuPanel: {
         position: "fixed",
         background: "#fff",
-        border: "1px solid #e6e6e6",
+        border: "1px solid #d9e2f2",
         borderRadius: 12,
         padding: 6,
         boxShadow: "0 12px 30px rgba(0,0,0,0.08)"

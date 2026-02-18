@@ -1,4 +1,4 @@
-import { app, BrowserWindow, protocol } from "electron";
+import { app, BrowserWindow, protocol, Menu } from "electron";
 import fs from "node:fs";
 import path from "node:path";
 import { registerHandlers } from "./ipc/handlers";
@@ -98,6 +98,11 @@ function createWindow() {
     mainWin = new BrowserWindow({
         width: 1200,
         height: 760,
+        minWidth: 1080,
+        minHeight: 700,
+        frame: false,
+        titleBarStyle: "hidden",
+        backgroundColor: "#0b1220",
         webPreferences: {
             preload: path.join(__dirname, "preload.js"),
             contextIsolation: true,
@@ -107,11 +112,25 @@ function createWindow() {
         }
     });
 
+    Menu.setApplicationMenu(null);
+
     if (isDev) {
         mainWin.loadURL("http://127.0.0.1:5173");
     } else {
         mainWin.loadFile(path.join(__dirname, "..", "..", "dist", "index.html"));
     }
+
+    mainWin.webContents.on("render-process-gone", (_event, details) => {
+        console.error("[electron] render-process-gone", details);
+        mainWin?.loadURL(safeFallbackHtml("Falha ao renderizar interface", JSON.stringify(details)));
+    });
+
+    mainWin.webContents.on("did-fail-load", (_event, code, desc) => {
+        if (code === -3) return;
+        console.error("[electron] did-fail-load", code, desc);
+        mainWin?.loadURL(safeFallbackHtml("Falha ao carregar a interface", `Código: ${code}
+${desc}`));
+    });
 
     registerHandlers(() => mainWin!);
 }
@@ -131,4 +150,11 @@ app.whenReady().then(() => {
 
 app.on("window-all-closed", () => {
     if (process.platform !== "darwin") app.quit();
+});
+process.on("uncaughtException", (error) => {
+    console.error("[electron] uncaughtException", error);
+});
+
+process.on("unhandledRejection", (reason) => {
+    console.error("[electron] unhandledRejection", reason);
 });
